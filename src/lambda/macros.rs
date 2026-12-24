@@ -56,7 +56,8 @@ pub fn init_aws_lc_prng() {
 /// );
 /// ```
 ///
-/// All parameters after `handler` are optional and can appear in any order:
+/// All parameters after `handler` are optional and can appear in any order;
+/// each named parameter can appear at most once:
 ///
 /// - **`handler`** *(required)* — path to the async handler function.
 /// - **`extra_init_code`** — arbitrary code delimited in {} that will be executed
@@ -138,202 +139,232 @@ pub fn init_aws_lc_prng() {
 /// [Cold Start Performance]: https://github.com/RustyServerless/awssdk-instrumentation#cold-start-performance
 #[macro_export]
 macro_rules! make_lambda_runtime {
-    // extra_init_code
-    (
-        [$($found:tt)+]
-        @find_extra_init_code
-        $(@$other_ats:ident)*
-        [
-            extra_init_code = {$($extra_init_code:tt)*},
-            $($candidates:tt)*
-        ]
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ extra_init_code = {$($extra_init_code)*},]
-            $(@$other_ats)*
-            [$($after)* $($candidates)*]
-        );
-    };
-    (
-        [$($found:tt)+]
-        @find_extra_init_code
-        $(@$other_ats:ident)*
-        []
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ extra_init_code = {},]
-            $(@$other_ats)*
-            [$($after)*]
-        );
-    };
+    // Parsing: each arm consumes one whole parameter, so the recursion depth
+    // grows with the number of parameters, not with their token count.
+    // A named parameter slot holds `(unset default)` until given, then `(set value)`.
+    // Slots before the one an arm works on are spelled out; the rest is `$($state)*`.
 
-    // telemetry_init
+    // client_fn() -> SdkClientType
     (
-        [$($found:tt)+]
-        @find_telemetry_init
-        $(@$other_ats:ident)*
-        [
-            telemetry_init = $telemetry_init:path,
-            $($candidates:tt)*
-        ]
-        $($after:tt)*
+        @parse {
+            handler = $handler:tt
+            clients = [$($clients:tt)*]
+            $($state:tt)*
+        }
+        $name:ident () -> $client:ty, $($rest:tt)*
     ) => {
         $crate::make_lambda_runtime!(
-            [$($found)+ telemetry_init = $telemetry_init,]
-            $(@$other_ats)*
-            [$($after)* $($candidates)*]
-        );
-    };
-    (
-        [$($found:tt)+]
-        @find_telemetry_init
-        $(@$other_ats:ident)*
-        []
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ telemetry_init = $crate::init::default_telemetry_init,]
-            $(@$other_ats)*
-            [$($after)*]
-        );
-    };
-
-    // trigger
-    (
-        [$($found:tt)+]
-        @find_trigger
-        $(@$other_ats:ident)*
-        [
-            trigger = $trigger:expr,
-            $($candidates:tt)*
-        ]
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ trigger = $trigger,]
-            $(@$other_ats)*
-            [$($after)* $($candidates)*]
-        );
-    };
-    (
-        [$($found:tt)+]
-        @find_trigger
-        $(@$other_ats:ident)*
-        []
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ trigger = $crate::lambda::layer::OTelFaasTrigger::default(),]
-            $(@$other_ats)*
-            [$($after)*]
-        );
-    };
-
-    // sdk_client_interceptor
-    (
-        [$($found:tt)+]
-        @find_sdk_client_interceptor
-        $(@$other_ats:ident)*
-        [
-            sdk_client_interceptor = $sdk_client_interceptor:expr,
-            $($candidates:tt)*
-        ]
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ sdk_client_interceptor = $sdk_client_interceptor,]
-            $(@$other_ats)*
-            [$($after)* $($candidates)*]
-        );
-    };
-    (
-        [$($found:tt)+]
-        @find_sdk_client_interceptor
-        $(@$other_ats:ident)*
-        []
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ sdk_client_interceptor = $crate::interceptor::DefaultInterceptor::new(),]
-            $(@$other_ats)*
-            [$($after)*]
-        );
-    };
-
-
-    // lambda_layer_instrumentor
-    (
-        [$($found:tt)+]
-        @find_lambda_layer_instrumentor
-        $(@$other_ats:ident)*
-        [
-            lambda_layer_instrumentor = $lambda_layer_instrumentor:ty,
-            $($candidates:tt)*
-        ]
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ lambda_layer_instrumentor = $lambda_layer_instrumentor,]
-            $(@$other_ats)*
-            [$($after)* $($candidates)*]
-        );
-    };
-    (
-        [$($found:tt)+]
-        @find_lambda_layer_instrumentor
-        $(@$other_ats:ident)*
-        []
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+ lambda_layer_instrumentor = $crate::lambda::layer::DefaultInstrumentor,]
-            $(@$other_ats)*
-            [$($after)*]
-        );
-    };
-
-    // Cursor avancement
-    (
-        [$($found:tt)+]
-        $(@$ats:ident)+
-        [$t:tt $($candidates:tt)*]
-        $($after:tt)*
-    ) => {
-        $crate::make_lambda_runtime!(
-            [$($found)+]
-            $(@$ats)+
-            [$($candidates)*]
-            $($after)*
-            $t
-        );
-    };
-
-    // Exit finding phase
-    (
-        [$($found:tt)+]
-        [$($rest:tt)*]
-    ) => {
-        $crate::make_lambda_runtime!(
-            internal
-            $($found)+
+            @parse {
+                handler = $handler
+                clients = [$($clients)* $name() -> $client,]
+                $($state)*
+            }
             $($rest)*
         );
     };
 
-    // Final internal processing
+    // extra_init_code
     (
-        internal
-        $handler:path,
-        extra_init_code = {$($extra_init_code:tt)*},
-        telemetry_init = $telemetry_init:path,
-        trigger = $trigger:expr,
-        sdk_client_interceptor = $sdk_client_interceptor:expr,
-        lambda_layer_instrumentor = $lambda_layer_instrumentor:ty$(,)+
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = (unset $($default:tt)*)
+            $($state:tt)*
+        }
+        extra_init_code = {$($extra_init_code:tt)*}, $($rest:tt)*
     ) => {
         $crate::make_lambda_runtime!(
-            internal
+            @parse {
+                handler = $handler
+                clients = $clients
+                extra_init_code = (set {$($extra_init_code)*})
+                $($state)*
+            }
+            $($rest)*
+        );
+    };
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = (set $($value:tt)*)
+            $($state:tt)*
+        }
+        extra_init_code = $($rest:tt)*
+    ) => {
+        ::core::compile_error!("make_lambda_runtime!: `extra_init_code` is given more than once");
+    };
+
+    // telemetry_init
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = (unset $($default:tt)*)
+            $($state:tt)*
+        }
+        telemetry_init = $telemetry_init:path, $($rest:tt)*
+    ) => {
+        $crate::make_lambda_runtime!(
+            @parse {
+                handler = $handler
+                clients = $clients
+                extra_init_code = $extra_init_code
+                telemetry_init = (set $telemetry_init)
+                $($state)*
+            }
+            $($rest)*
+        );
+    };
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = (set $($value:tt)*)
+            $($state:tt)*
+        }
+        telemetry_init = $($rest:tt)*
+    ) => {
+        ::core::compile_error!("make_lambda_runtime!: `telemetry_init` is given more than once");
+    };
+
+    // trigger
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = $telemetry_init:tt
+            trigger = (unset $($default:tt)*)
+            $($state:tt)*
+        }
+        trigger = $trigger:expr, $($rest:tt)*
+    ) => {
+        $crate::make_lambda_runtime!(
+            @parse {
+                handler = $handler
+                clients = $clients
+                extra_init_code = $extra_init_code
+                telemetry_init = $telemetry_init
+                trigger = (set $trigger)
+                $($state)*
+            }
+            $($rest)*
+        );
+    };
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = $telemetry_init:tt
+            trigger = (set $($value:tt)*)
+            $($state:tt)*
+        }
+        trigger = $($rest:tt)*
+    ) => {
+        ::core::compile_error!("make_lambda_runtime!: `trigger` is given more than once");
+    };
+
+    // sdk_client_interceptor
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = $telemetry_init:tt
+            trigger = $trigger:tt
+            sdk_client_interceptor = (unset $($default:tt)*)
+            $($state:tt)*
+        }
+        sdk_client_interceptor = $sdk_client_interceptor:expr, $($rest:tt)*
+    ) => {
+        $crate::make_lambda_runtime!(
+            @parse {
+                handler = $handler
+                clients = $clients
+                extra_init_code = $extra_init_code
+                telemetry_init = $telemetry_init
+                trigger = $trigger
+                sdk_client_interceptor = (set $sdk_client_interceptor)
+                $($state)*
+            }
+            $($rest)*
+        );
+    };
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = $telemetry_init:tt
+            trigger = $trigger:tt
+            sdk_client_interceptor = (set $($value:tt)*)
+            $($state:tt)*
+        }
+        sdk_client_interceptor = $($rest:tt)*
+    ) => {
+        ::core::compile_error!("make_lambda_runtime!: `sdk_client_interceptor` is given more than once");
+    };
+
+    // lambda_layer_instrumentor
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = $telemetry_init:tt
+            trigger = $trigger:tt
+            sdk_client_interceptor = $sdk_client_interceptor:tt
+            lambda_layer_instrumentor = (unset $($default:tt)*)
+        }
+        lambda_layer_instrumentor = $lambda_layer_instrumentor:ty, $($rest:tt)*
+    ) => {
+        $crate::make_lambda_runtime!(
+            @parse {
+                handler = $handler
+                clients = $clients
+                extra_init_code = $extra_init_code
+                telemetry_init = $telemetry_init
+                trigger = $trigger
+                sdk_client_interceptor = $sdk_client_interceptor
+                lambda_layer_instrumentor = (set $lambda_layer_instrumentor)
+            }
+            $($rest)*
+        );
+    };
+    (
+        @parse {
+            handler = $handler:tt
+            clients = $clients:tt
+            extra_init_code = $extra_init_code:tt
+            telemetry_init = $telemetry_init:tt
+            trigger = $trigger:tt
+            sdk_client_interceptor = $sdk_client_interceptor:tt
+            lambda_layer_instrumentor = (set $($value:tt)*)
+        }
+        lambda_layer_instrumentor = $($rest:tt)*
+    ) => {
+        ::core::compile_error!("make_lambda_runtime!: `lambda_layer_instrumentor` is given more than once");
+    };
+
+    // End of parsing, without SDK clients
+    (
+        @parse {
+            handler = [$handler:path]
+            clients = []
+            extra_init_code = ($extra_init_code_state:ident {$($extra_init_code:tt)*})
+            telemetry_init = ($telemetry_init_state:ident $telemetry_init:path)
+            trigger = ($trigger_state:ident $trigger:expr)
+            sdk_client_interceptor = $sdk_client_interceptor:tt
+            lambda_layer_instrumentor = ($lambda_layer_instrumentor_state:ident $lambda_layer_instrumentor:ty)
+        }
+        $(,)?
+    ) => {
+        $crate::make_lambda_runtime!(
+            @main
             $handler,
             telemetry_init = $telemetry_init,
             trigger = $trigger,
@@ -341,22 +372,26 @@ macro_rules! make_lambda_runtime {
             $($extra_init_code)*
         );
     };
+
+    // End of parsing, with SDK clients
     (
-        internal
-        $handler:path,
-        extra_init_code = {$($extra_init_code:tt)*},
-        telemetry_init = $telemetry_init:path,
-        trigger = $trigger:expr,
-        sdk_client_interceptor = $sdk_client_interceptor:expr,
-        lambda_layer_instrumentor = $lambda_layer_instrumentor:ty,
-        $($name:ident() -> $client:ty,)+$(,)?
+        @parse {
+            handler = [$handler:path]
+            clients = [$($name:ident() -> $client:ty,)+]
+            extra_init_code = ($extra_init_code_state:ident {$($extra_init_code:tt)*})
+            telemetry_init = ($telemetry_init_state:ident $telemetry_init:path)
+            trigger = ($trigger_state:ident $trigger:expr)
+            sdk_client_interceptor = ($sdk_client_interceptor_state:ident $sdk_client_interceptor:expr)
+            lambda_layer_instrumentor = ($lambda_layer_instrumentor_state:ident $lambda_layer_instrumentor:ty)
+        }
+        $(,)?
     ) => {
         $crate::aws_sdk_config_provider!();
         $(
             $crate::aws_sdk_client_provider!($name() -> $client, interceptor = $sdk_client_interceptor);
         )+
         $crate::make_lambda_runtime!(
-            internal
+            @main
             $handler,
             telemetry_init = $telemetry_init,
             trigger = $trigger,
@@ -372,8 +407,9 @@ macro_rules! make_lambda_runtime {
             $($extra_init_code)*
         );
     };
+
     (
-        internal
+        @main
         $handler:path,
         telemetry_init = $telemetry_init:path,
         trigger = $trigger:expr,
@@ -400,16 +436,20 @@ macro_rules! make_lambda_runtime {
                 .await
         }
     };
+
     // Entry point
     ($handler:path $(,$($rest:tt)*)?) => {
         $crate::make_lambda_runtime!(
-            [$handler, ]
-            @find_extra_init_code
-            @find_telemetry_init
-            @find_trigger
-            @find_sdk_client_interceptor
-            @find_lambda_layer_instrumentor
-            [$($($rest)*,)?]
+            @parse {
+                handler = [$handler]
+                clients = []
+                extra_init_code = (unset {})
+                telemetry_init = (unset $crate::init::default_telemetry_init)
+                trigger = (unset $crate::lambda::layer::OTelFaasTrigger::default())
+                sdk_client_interceptor = (unset $crate::interceptor::DefaultInterceptor::new())
+                lambda_layer_instrumentor = (unset $crate::lambda::layer::DefaultInstrumentor)
+            }
+            $($($rest)*)? ,
         );
     };
 }

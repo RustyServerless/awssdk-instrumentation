@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `make_lambda_runtime!` no longer requires raising `#![recursion_limit]` when several SDK clients are declared: its recursion depth now grows with the number of parameters instead of their token count.
+- `make_lambda_runtime!` reports a named parameter given more than once with an explicit error.
+
 [Unreleased]: https://github.com/RustyServerless/awssdk-instrumentation/compare/v0.4.2...HEAD
 
 ## [0.4.2] - 2026-11-15
