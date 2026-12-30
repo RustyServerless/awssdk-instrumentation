@@ -124,6 +124,14 @@ use utils::{AwsSdkOperation, extract_service_operation};
 
 use crate::span_write::SpanWrite;
 
+/// Span attribute marking a span that must not be exported.
+///
+/// The interceptor sets it to `true` on SDK calls that stop before transmitting a request,
+/// such as presigned URL generations. [`DiscardFilterProcessor`] drops spans carrying it.
+///
+/// [`DiscardFilterProcessor`]: crate::init::DiscardFilterProcessor
+pub const DISCARD_SPAN_ATTRIBUTE: &str = "awssdk_instrumentation.discard";
+
 /// A borrowed AWS service name, such as `"DynamoDB"` or `"S3"`.
 ///
 /// Service names match the names used by the AWS SDK internally (e.g. the
@@ -768,7 +776,8 @@ impl<SW: SpanWrite> DefaultExtractor<SW> {
         Ok(())
     }
     /// Runs the output/error extraction phase: dispatches to extractors on success, or sets
-    /// `error.type` and span status on failure.
+    /// `error.type` and span status on failure. Marks the span with
+    /// [`DISCARD_SPAN_ATTRIBUTE`] when the SDK produced neither.
     fn read_after_execution(
         &self,
         context: &context::FinalizerInterceptorContextRef<'_>,
@@ -847,12 +856,10 @@ impl<SW: SpanWrite> DefaultExtractor<SW> {
                 }
             }
             None => {
-                // No output or error — the SDK failed before producing either.
-                log::debug!("no output or error received");
-                span.set_attribute(semco::ERROR_TYPE, "_OTHER".to_owned());
-                span.set_status(Status::error(
-                    "SDK completed without output or error".to_owned(),
-                ));
+                // Every failure sets an error, so the orchestration stopped before transmit on
+                // purpose (e.g. presigned request generation): no AWS call happened.
+                log::debug!("no output or error received, discarding span");
+                span.set_attribute(DISCARD_SPAN_ATTRIBUTE, true);
             }
         }
 
@@ -863,8 +870,9 @@ impl<SW: SpanWrite> DefaultExtractor<SW> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AttributeExtractor, AwsSdkOperation, ConfigBag, DefaultExtractor, Operation, Region,
-        Service, ServiceFilter, SpanWrite, Status, context, extract_service_operation, semco,
+        AttributeExtractor, AwsSdkOperation, ConfigBag, DISCARD_SPAN_ATTRIBUTE, DefaultExtractor,
+        Operation, Region, Service, ServiceFilter, SpanWrite, Status, context,
+        extract_service_operation, semco,
     };
     // Tests for ServiceFilter::is_match — 2 consolidated tests
     #[test]
@@ -1358,8 +1366,22 @@ mod tests {
     }
 
     #[test]
-    fn read_after_execution_no_output_or_error() {
-        let extractor = DefaultExtractor::<TestSpan>::new();
+    fn read_after_execution_no_output_or_error_marks_span_discarded() {
+        let mut extractor = DefaultExtractor::<TestSpan>::new();
+        let hook_fired = Arc::new(Mutex::new(false));
+        {
+            let hook_fired = Arc::clone(&hook_fired);
+            extractor.register_output_hook(ServiceFilter::All, move |_s, _o, _output, _span| {
+                *hook_fired.lock().unwrap() = true;
+            });
+        }
+        {
+            let hook_fired = Arc::clone(&hook_fired);
+            extractor.register_error_hook(ServiceFilter::All, move |_s, _o, _err, _span| {
+                *hook_fired.lock().unwrap() = true;
+            });
+        }
+
         let mut cfg = cfg_with_operation("Fake", "Op");
         let ctx = context::InterceptorContext::new(context::Input::erase(FakeInput));
         let fctx = context::FinalizerInterceptorContextRef::from(&ctx);
@@ -1368,13 +1390,9 @@ mod tests {
         let result = extractor.read_after_execution(&fctx, &mut cfg, &mut span);
         assert!(result.is_ok());
 
-        assert_eq!(
-            span.get(semco::ERROR_TYPE),
-            Some(&Value::String("_OTHER".into()))
-        );
-        assert_eq!(
-            span.status,
-            Some(Status::error("SDK completed without output or error"))
-        );
+        assert_eq!(span.get(DISCARD_SPAN_ATTRIBUTE), Some(&Value::Bool(true)));
+        assert!(span.get(semco::ERROR_TYPE).is_none());
+        assert!(span.status.is_none());
+        assert!(!*hook_fired.lock().unwrap());
     }
 }

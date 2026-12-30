@@ -56,11 +56,16 @@
 // TracerProvider builder — sensible-default initialization with support for
 // user overrides (span processor, exporter, resource, propagator).
 
-use opentelemetry::{global, trace::Tracer as OtelTracer};
+use std::time::Duration;
+
+use opentelemetry::{Context, Value, global, trace::Tracer as OtelTracer};
 use opentelemetry_sdk::{
     Resource,
-    trace::{Sampler, SdkTracerProvider},
+    error::OTelSdkResult,
+    trace::{Sampler, SdkTracerProvider, Span, SpanData, SpanProcessor},
 };
+
+use crate::interceptor::DISCARD_SPAN_ATTRIBUTE;
 
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -142,7 +147,7 @@ pub fn default_telemetry_init() -> SdkTracerProvider {
 ///   otherwise.
 /// - **Resource**: auto-detected via [`opentelemetry_aws::detector`] depending on the `env-*` features you enable.
 /// - **Exporter** (when `export-xray` is enabled): an X-Ray daemon exporter
-///   with an X-Ray ID generator.
+///   with an X-Ray ID generator, behind a [`DiscardFilterProcessor`].
 ///
 /// # Environment Variables
 ///
@@ -217,14 +222,78 @@ pub fn default_tracer_provider() -> SdkTracerProvider {
             Err(_) => translator.metadata_all_attrs(),
         };
 
+        use opentelemetry_sdk::trace::BatchSpanProcessor;
+
         builder
             .with_id_generator(XrayIdGenerator::default())
-            .with_batch_exporter(
-                XrayExporter::new(XrayDaemonClient::default()).with_translator(translator),
-            )
+            .with_span_processor(DiscardFilterProcessor::new(
+                BatchSpanProcessor::builder(
+                    XrayExporter::new(XrayDaemonClient::default()).with_translator(translator),
+                )
+                .build(),
+            ))
     };
 
     builder.build()
+}
+
+/// [`SpanProcessor`] wrapper dropping finished spans marked with [`DISCARD_SPAN_ATTRIBUTE`].
+///
+/// The interceptor marks SDK calls that never reach AWS, such as presigned URL generations.
+/// [`default_tracer_provider`] installs this wrapper around its exporter. When building your
+/// own [`SdkTracerProvider`], wrap your processor with it; unless you want those calls to be
+/// recorded as successfull API operations.
+///
+/// # Examples
+///
+/// ```no_run
+/// use awssdk_instrumentation::init::DiscardFilterProcessor;
+/// use opentelemetry_sdk::trace::{BatchSpanProcessor, InMemorySpanExporter, SdkTracerProvider};
+///
+/// let exporter = InMemorySpanExporter::default();
+/// let provider = SdkTracerProvider::builder()
+///     .with_span_processor(DiscardFilterProcessor::new(
+///         BatchSpanProcessor::builder(exporter).build(),
+///     ))
+///     .build();
+/// ```
+#[derive(Debug)]
+pub struct DiscardFilterProcessor<P> {
+    inner: P,
+}
+
+impl<P: SpanProcessor> DiscardFilterProcessor<P> {
+    /// Wraps `inner`, which receives every span except the discarded ones.
+    pub fn new(inner: P) -> Self {
+        Self { inner }
+    }
+}
+
+impl<P: SpanProcessor> SpanProcessor for DiscardFilterProcessor<P> {
+    fn on_start(&self, span: &mut Span, cx: &Context) {
+        self.inner.on_start(span, cx);
+    }
+
+    fn on_end(&self, span: SpanData) {
+        let discard = span.attributes.iter().any(|attribute| {
+            attribute.key.as_str() == DISCARD_SPAN_ATTRIBUTE && attribute.value == Value::Bool(true)
+        });
+        if !discard {
+            self.inner.on_end(span);
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.inner.set_resource(resource);
+    }
 }
 
 /// Creates a `tracing-opentelemetry` layer that bridges `tracing` spans to OTel.
@@ -497,5 +566,45 @@ mod tests {
         assert!(names.contains(&"info_span".to_string()));
         assert!(names.contains(&"sdk_span".to_string()));
         assert!(names.contains(&"runtime_span".to_string()));
+    }
+
+    #[test]
+    fn discard_filter_processor_drops_marked_spans() {
+        use opentelemetry::{KeyValue, trace::Span as _};
+        use opentelemetry_sdk::trace::SimpleSpanProcessor;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(DiscardFilterProcessor::new(SimpleSpanProcessor::new(
+                exporter.clone(),
+            )))
+            .build();
+        let tracer = provider.tracer("test");
+
+        tracer.start("kept").end();
+        let mut not_discarded = tracer.start("kept_false");
+        not_discarded.set_attribute(KeyValue::new(DISCARD_SPAN_ATTRIBUTE, false));
+        not_discarded.end();
+        let mut discarded = tracer.start("otel_discarded");
+        discarded.set_attribute(KeyValue::new(DISCARD_SPAN_ATTRIBUTE, true));
+        discarded.end();
+
+        let subscriber = tracing_subscriber::registry().with(default_tracing_otel_layer(tracer));
+        tracing::subscriber::with_default(subscriber, || {
+            let sdk_span =
+                debug_span!(target: "aws_sdk_s3::operation::put_object", "tracing_discarded");
+            sdk_span.set_attribute(DISCARD_SPAN_ATTRIBUTE, true);
+            drop(sdk_span);
+        });
+        provider.force_flush().unwrap();
+
+        let names = exporter
+            .get_finished_spans()
+            .unwrap()
+            .into_iter()
+            .map(|span| span.name.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["kept".to_string(), "kept_false".to_string()]);
     }
 }
