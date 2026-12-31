@@ -6,15 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+[Unreleased]: https://github.com/RustyServerless/awssdk-instrumentation/compare/v0.4.4...HEAD
+
+## [0.4.4] - 2026-12-31
+
 ### Added
 
 - `init::DiscardFilterProcessor`, a `SpanProcessor` wrapper dropping spans marked with `interceptor::DISCARD_SPAN_ATTRIBUTE`. `default_tracer_provider` installs it around the X-Ray exporter.
+- `interceptor::DISCARD_SPAN_ATTRIBUTE`, the span attribute marking spans that must not be exported.
 
 ### Fixed
 
 - Presigned request generations (e.g. S3 `presigned()`) were reported as faults with `error.type = "_OTHER"`. SDK calls that stop before transmitting are now marked with `awssdk_instrumentation.discard` and are not exported. Wrap your processor with `DiscardFilterProcessor` if you build your own tracer provider.
 
-[Unreleased]: https://github.com/RustyServerless/awssdk-instrumentation/compare/v0.4.3...HEAD
+[0.4.4]: https://github.com/RustyServerless/awssdk-instrumentation/compare/v0.4.3...v0.4.4
 
 ## [0.4.3] - 2026-12-24
 
